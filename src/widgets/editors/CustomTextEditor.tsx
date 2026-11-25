@@ -6,7 +6,7 @@ import {
 import React from 'react';
 
 import type { WidgetEditorProps } from '../../types/Widget';
-import { useTextCursor } from '../shared/text-cursor';
+import { useTextCursor } from '../shared/use-text-cursor';
 
 const CustomTextEditor: React.FC<WidgetEditorProps> = ({ widget, onComplete, onCancel }) => {
     const { getText, display, handleInput } = useTextCursor(widget.customText ?? '');

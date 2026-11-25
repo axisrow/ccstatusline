@@ -11,7 +11,10 @@ import type {
 } from './types/RenderContext';
 import type { Settings } from './types/Settings';
 import type { StatusJSON } from './types/StatusJSON';
-import { getVisibleText } from './utils/ansi';
+import {
+    getVisibleText,
+    replaceSpacesForOutput
+} from './utils/ansi';
 import { prefetchClaudeStatusIfNeeded } from './utils/claude-service-status';
 import { updateColorMap } from './utils/colors';
 import { ZERO_COMPACTION_STATS } from './utils/compaction';
@@ -137,7 +140,7 @@ export async function renderStatusLines(
             : prefetchClaudeStatusIfNeeded(lines),
         hasAccountEmailWidget ? fetchAccountEmail() : Promise.resolve(undefined)
     ]);
-    const sessionForecast = computeSessionForecastIfNeeded(lines, usageData, getDefaultSessionUsageHistoryDeps(data));
+    const sessionForecast = computeSessionForecastIfNeeded(lines, usageData, getDefaultSessionUsageHistoryDeps(data, usageData));
 
     // --- Start of the synchronous formatting section (chalk setup through
     // pre-render and line formatting; the only awaits below it are the
@@ -234,11 +237,10 @@ export async function renderStatusLines(
                     configBadgePrepended = true;
                 }
 
-                // Sanitize, then replace all spaces with non-breaking spaces to
-                // prevent VSCode trimming. The renderer's own output is colors
-                // and links; this is the last stop before the terminal for
-                // anything else (separators, settings)
-                let outputLine = sanitizeTerminalText(line).replace(/ /g, '\u00A0');
+                // Replace spaces with characters VS Code won't trim (see replaceSpacesForOutput)
+                // The renderer's own output is colors and links; this is the last
+                // stop before the terminal for anything else (separators, settings)
+                let outputLine = replaceSpacesForOutput(sanitizeTerminalText(line));
 
                 // Add reset code at the beginning to override Claude Code's dim setting
                 outputLine = '\x1b[0m' + outputLine;
@@ -261,7 +263,7 @@ export async function renderStatusLines(
 
     // Defensive fallback: if no content line was emitted, ensure the warning is not lost
     if (configError && !configBadgePrepended) {
-        outputLines.push('\x1b[0m' + buildConfigWarningBadge(settings.colorLevel).replace(/ /g, '\u00A0'));
+        outputLines.push('\x1b[0m' + replaceSpacesForOutput(buildConfigWarningBadge(settings.colorLevel)));
     }
 
     // Check if there's an update message to display

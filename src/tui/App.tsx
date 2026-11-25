@@ -29,16 +29,19 @@ import {
     getPackageCommandAvailability,
     installStatusLine,
     isClaudeCodeVersionAtLeast,
+    isGlobalStatusLineCommand,
     isInstalled,
     isKnownCommand,
     setRefreshInterval,
     uninstallStatusLine
 } from '../utils/claude-settings';
 import { cloneSettings } from '../utils/clone-settings';
+import { updateColorMap } from '../utils/colors';
 import {
     applyImport,
     exportConfig,
     getConfigLoadError,
+    getConfigLoadNotice,
     getConfigPath,
     isCustomConfigPath,
     loadSettings,
@@ -468,6 +471,32 @@ export function getPathInferredInstallation(
     return installation;
 }
 
+// The version Check for Updates compares with the latest release: the global
+// package's, when the status line runs the global `ccstatusline` and its
+// version is known, since this TUI may be a different copy (npx, bunx), else
+// this TUI's own version. A checkout also counts as self-managed, but Claude
+// Code runs the checkout, not the global on PATH.
+function getUpdateCheckVersion(
+    installation: ResolvedInstallationMetadata,
+    activeCommand: ActiveGlobalCommandResolution | null,
+    statusLineCommand: string | null,
+    runningVersion: string
+): string {
+    if (installation.method === 'pinned' && installation.installedVersion) {
+        return installation.installedVersion;
+    }
+
+    if (
+        installation.method === 'self-managed'
+        && activeCommand?.version
+        && isGlobalStatusLineCommand(statusLineCommand)
+    ) {
+        return activeCommand.version;
+    }
+
+    return runningVersion;
+}
+
 export function getConfirmCancelScreen(confirmDialog: ConfirmDialogState | null): Exclude<AppScreen, 'confirm'> {
     return confirmDialog?.cancelScreen ?? 'main';
 }
@@ -480,6 +509,7 @@ export function applyTuiImport(
 ): Settings {
     const nextSettings = applyImport(current, imported, mode, presentKeys);
     chalk.level = nextSettings.colorLevel;
+    updateColorMap();
     return nextSettings;
 }
 
@@ -500,6 +530,14 @@ export function buildConfigLoadWarning(configLoadError: string | null): string |
     }
 
     return `⚠ ${configLoadError} — showing defaults; saving here overwrites the file.`;
+}
+
+export function buildConfigLoadNotice(configLoadNotice: string | null): string | null {
+    if (!configLoadNotice) {
+        return null;
+    }
+
+    return `⚠ ${configLoadNotice} — showing the migrated settings; saving here backs up the file first.`;
 }
 
 export function buildInvalidConfigSaveConfirm(
@@ -557,6 +595,7 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
     // Cleared once the first-run picker is answered, so a later visit to
     // Presets shows its replace warning.
     const [firstRun, setFirstRun] = useState(firstRunProp);
+    const [configLoadNotice, setConfigLoadNotice] = useState<string | null>(null);
     const [screen, setScreen] = useState<AppScreen>(firstRun ? 'presets' : restored?.screen ?? 'main');
     const [selectedLine, setSelectedLine] = useState(restored?.selectedLine ?? 0);
     const [previewWidgets, setPreviewWidgets] = useState<WidgetItem[] | null>(null);
@@ -577,6 +616,7 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
     const [supportsRefreshInterval] = useState(() => isClaudeCodeVersionAtLeast('2.1.97'));
     const [commandAvailability] = useState(() => getPackageCommandAvailability());
     const [updateCheckerState, setUpdateCheckerState] = useState<UpdateCheckerState>({ status: 'checking' });
+    const [updateRecheckPending, setUpdateRecheckPending] = useState(false);
     const [flowNotice, setFlowNotice] = useState<FlowNoticeState | null>(null);
     const [globalPackageInstallations, setGlobalPackageInstallations] = useState<GlobalPackageInstallation[]>([]);
     const [updatesReturnScreen, setUpdatesReturnScreen] = useState<'main' | 'manageInstallation'>('main');
@@ -606,12 +646,17 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
             const initialSettings = restored?.settings ?? loadedSettings;
             // Set global chalk level based on settings (default to 256 colors for compatibility)
             chalk.level = initialSettings.colorLevel;
+            // The color codes were built at the level chalk detected for this
+            // terminal, which can be lower than the configured one
+            updateColorMap();
             setSettings(initialSettings);
             setOriginalSettings(cloneSettings(restored?.originalSettings ?? loadedSettings));
             // Capture why settings.json was rejected (if at all) so the TUI can warn and
-            // guard saves. Read it here, in the load callback: the module-scoped signal is
-            // reset by any later loadSettings/saveInstallationMetadata call.
+            // guard saves, and whether its migration is held unsaved. Read them here, in the
+            // load callback: the module-scoped signals are reset by any later
+            // loadSettings/saveInstallationMetadata call.
             setConfigLoadError(getConfigLoadError());
+            setConfigLoadNotice(getConfigLoadNotice());
         });
         void isInstalled()
             .then(setIsClaudeInstalled)
@@ -712,8 +757,9 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
                         const skippedHooks = await saveSettings(settings);
                         setOriginalSettings(cloneSettings(settings));
                         setHasChanges(false);
-                        // File is valid again after an explicit save → clear the banner + guard.
+                        // File is valid and current again after an explicit save → clear the banners + guard.
                         setConfigLoadError(null);
+                        setConfigLoadNotice(null);
                         if (skippedHooks) {
                             setFlashMessage(null);
                             setFlowNotice(buildSkippedHooksNotice(skippedHooks, screen === 'flowNotice' ? 'main' : screen));
@@ -823,8 +869,9 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
                         });
 
                         // Install re-ran loadSettings internally — re-sync the captured
-                        // config-load error so the banner/guard reflect the file's current state.
+                        // config-load error and notice so the banners/guard reflect the file's current state.
                         setConfigLoadError(getConfigLoadError());
+                        setConfigLoadNotice(getConfigLoadNotice());
 
                         const installedStatusLineState = await loadClaudeStatusLineState();
                         setIsClaudeInstalled(true);
@@ -891,17 +938,23 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
             ? inspectActiveGlobalCommand({ commandAvailability })
             : null;
         const effectiveUpdateInstallation = getPathInferredInstallation(installation, activeCommand);
-        const currentUpdateVersion = effectiveUpdateInstallation.method === 'pinned' && effectiveUpdateInstallation.installedVersion
-            ? effectiveUpdateInstallation.installedVersion
-            : getPackageVersion();
 
         void checkForUpdates({
-            currentVersion: currentUpdateVersion,
+            currentVersion: getUpdateCheckVersion(effectiveUpdateInstallation, activeCommand, existingStatusLine, getPackageVersion()),
             installedCommand: existingStatusLine,
             installationMetadata: effectiveUpdateInstallation,
             commandAvailability
         }).then(setUpdateCheckerState);
     }, [commandAvailability, existingStatusLine, isClaudeInstalled, settings]);
+
+    // A finished global update asks for this, so the check runs once the new
+    // installation metadata is in `settings`, not with the settings from before
+    useEffect(() => {
+        if (updateRecheckPending) {
+            setUpdateRecheckPending(false);
+            handleUpdateCheck();
+        }
+    }, [updateRecheckPending, handleUpdateCheck]);
 
     const handleRunUpdateAction = useCallback((action: UpdateAction) => {
         setConfirmDialog({
@@ -918,12 +971,15 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
 
                     await saveInstallationMetadata(installation);
                     setConfigLoadError(getConfigLoadError());
+                    setConfigLoadNotice(getConfigLoadNotice());
                     setSettings(prev => prev
                         ? { ...prev, installation }
                         : prev);
                     setOriginalSettings(prev => prev
                         ? { ...prev, installation }
                         : prev);
+                    // The Updates screen still shows the result from before the update
+                    setUpdateRecheckPending(true);
                     const resolutionWarning = getGlobalResolutionWarning(action.packageManager);
 
                     if (resolutionWarning) {
@@ -1084,6 +1140,7 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
 
             await saveInstallationMetadata(installation);
             setConfigLoadError(getConfigLoadError());
+            setConfigLoadNotice(getConfigLoadNotice());
             setSettings(prev => prev
                 ? { ...prev, installation }
                 : prev);
@@ -1126,6 +1183,7 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
                 try {
                     await uninstallStatusLine();
                     setConfigLoadError(getConfigLoadError());
+                    setConfigLoadNotice(getConfigLoadNotice());
                     removedClaudeSettings = true;
 
                     for (const packageManager of selection.packageManagers) {
@@ -1371,6 +1429,7 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
     };
 
     const configWarning = buildConfigLoadWarning(configLoadError);
+    const configNotice = buildConfigLoadNotice(configLoadNotice);
     // Label drafts and the picker's highlighted widget affect only the preview until Enter accepts them.
     const previewLines = screen === 'items' && previewWidgets
         ? settings.lines.map((line, index) => index === selectedLine ? previewWidgets : line)
@@ -1396,6 +1455,9 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
             </Box>
             {configWarning && (
                 <Text color='red' wrap='wrap'>{configWarning}</Text>
+            )}
+            {configNotice && (
+                <Text color='yellow' wrap='wrap'>{configNotice}</Text>
             )}
             {isCustomConfigPath() && (
                 <Text dimColor>{`Config: ${getConfigPath()}`}</Text>
@@ -1642,6 +1704,7 @@ export const App: React.FC<AppProps> = ({ firstRun: firstRunProp = false }) => {
                     <RefreshIntervalMenu
                         currentInterval={currentRefreshInterval}
                         supportsRefreshInterval={supportsRefreshInterval}
+                        isClaudeInstalled={isClaudeInstalled}
                         gitCacheTtlSeconds={settings.gitCacheTtlSeconds}
                         terminalWidthCacheTtlSeconds={settings.terminalWidthCacheTtlSeconds}
                         customCommandCacheTtlSeconds={settings.customCommandCacheTtlSeconds}

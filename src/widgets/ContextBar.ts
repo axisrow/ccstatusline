@@ -19,16 +19,17 @@ import {
 import { formatTokens } from '../utils/renderer';
 import { makeUsageProgressBar } from '../utils/usage';
 
+import { makeLineProgressBar } from './shared/progress-bar';
 import { formatRawOrLabeledValue } from './shared/raw-or-labeled';
 import { makeSliderBar } from './shared/usage-display';
 
 const LABEL = 'Context: ';
 
-type DisplayMode = 'progress' | 'progress-short' | 'slider' | 'slider-only';
+type DisplayMode = 'progress' | 'progress-short' | 'slider' | 'slider-only' | 'line';
 
 function getDisplayMode(item: WidgetItem): DisplayMode {
     const mode = item.metadata?.display;
-    if (mode === 'progress' || mode === 'slider' || mode === 'slider-only') {
+    if (mode === 'progress' || mode === 'slider' || mode === 'slider-only' || mode === 'line') {
         return mode;
     }
     return 'progress-short';
@@ -39,7 +40,8 @@ const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
     'progress': 'long bar',
     'progress-short': 'medium bar',
     'slider': 'short bar',
-    'slider-only': 'short bar only'
+    'slider-only': 'short bar only',
+    'line': 'line bar'
 };
 
 function isBarSliderMode(mode: DisplayMode): boolean {
@@ -72,7 +74,9 @@ export class ContextBarWidget implements Widget {
                 ? 'slider'
                 : currentMode === 'slider'
                     ? 'slider-only'
-                    : 'progress-short';
+                    : currentMode === 'slider-only'
+                        ? 'line'
+                        : 'progress-short';
 
         return {
             ...item,
@@ -98,7 +102,8 @@ export class ContextBarWidget implements Widget {
                 return formatRawOrLabeledValue(item, this.getLabelPrefix(), sliderDisplay);
             }
             const barWidth = displayMode === 'progress' ? 32 : 16;
-            const previewDisplay = `${makeUsageProgressBar(25, barWidth)} ${usedDisplay}/${totalDisplay} (${percentDisplay})`;
+            const previewBar = displayMode === 'line' ? makeLineProgressBar(25) : makeUsageProgressBar(25, barWidth);
+            const previewDisplay = `${previewBar} ${usedDisplay}/${totalDisplay} (${percentDisplay})`;
             return formatRawOrLabeledValue(item, this.getLabelPrefix(), previewDisplay);
         }
 
@@ -138,7 +143,8 @@ export class ContextBarWidget implements Widget {
         }
 
         const barWidth = displayMode === 'progress' ? 32 : 16;
-        const display = `${makeUsageProgressBar(clampedPercent, barWidth)} ${usedDisplay}/${totalDisplay} (${percentDisplay})`;
+        const bar = displayMode === 'line' ? makeLineProgressBar(clampedPercent) : makeUsageProgressBar(clampedPercent, barWidth);
+        const display = `${bar} ${usedDisplay}/${totalDisplay} (${percentDisplay})`;
 
         return formatRawOrLabeledValue(item, this.getLabelPrefix(), display);
     }
